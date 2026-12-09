@@ -1,6 +1,6 @@
 # PixelLyrics 架构说明
 
-面向开源贡献者与二次开发者。生产代码在 `app/`；`refs/` 仅作协议与实现参考，**不参与运行时**。
+面向开源贡献者与二次开发者。生产代码位于 `app/`（**Tauri v2 + Rust 后端 + 静态 Web UI**）；`refs/` 仅作协议与实现参考，**不参与运行时**。
 
 ## 数据流
 
@@ -12,14 +12,14 @@
                     │ token 校验
                     ▼
 ┌─────────────────────────────────────────────┐
-│ SodaLyricsDirectService (app/src/lyrics)    │
-│  HTTP bridge / asar 安装检测 / 状态         │
+│ SodaLyricsDirectService (src/lyrics/soda.rs)│
+│  axum HTTP 桥 / ASAR 注入检测 / 状态        │
 └───────────────────┬─────────────────────────┘
-                    │ onPayload
+                    │ on_payload
         ┌───────────┴───────────┐
         ▼                       ▼
- MediaSession              LyricPipeline
-  trackKey                    去重 / 事件
+ WinRT MediaSession       LyricPipeline
+   trackKey                  去重 / 事件
         │                       │
         ▼                       ▼
  SongStateManager ──────► DisplayStrategy
@@ -27,7 +27,7 @@
         │                       │
         └───────────┬───────────┘
                     ▼
-              HaloClient (HID)
+           HaloClient (hidapi)
                     ▼
            EDIFIER Halo PixelBar
 ```
@@ -36,27 +36,31 @@
 
 | 模块 | 路径 | 职责 |
 |---|---|---|
-| 主进程接线 | `app/src/main.js` | Electron 生命周期、托盘、IPC、模块组装 |
-| 汽水桥 | `app/src/lyrics/soda-lyrics-service.js` | 19228 监听、token、asar 路径、安装 |
-| 汽水注入 | `app/src/lyrics/soda-lyrics-inject.js` | 桌面歌词 DOM → payload |
-| 媒体会话 | `app/src/media/media-session-monitor.js` | `trackKey`（id+artist+title） |
-| 切歌状态 | `app/src/media/song-state-manager.js` | 切歌清理、track-info 上屏 |
-| 歌词管线 | `app/src/pipeline/lyric-pipeline.js` | 同句去重、事件 `lyric-updated`/`track-info` |
-| 显示策略 | `app/src/halo/display-strategy.js` | 按显示宽度分窗；英文按完整单词滚动，超长单词按字素推进 |
-| HID 协议 | `app/src/halo/packets.js` | ED 帧 `2E AA ED`、`0xE8`/`0xEF`/scene |
-| HID 设备 | `app/src/halo/device.js` | 枚举、写包、重连、`0xEE` 采集 |
-| 控制权 | `app/src/halo/ownership.js` | idle/active/releasing；退出还原 scene |
-| UI | `app/src/ui/*` | Dashboard（预览 + 状态 + 开关） |
+| 应用入口与接线 | `app/src-tauri/src/lib.rs` | Tauri 生命周期、托盘、IPC 命令、模块组装与退出清理 |
+| 配置与常量 | `app/src-tauri/src/config.rs` | 桥接常量、`%APPDATA%/pixellyrics` 配置与 token 路径 |
+| 状态机 | `app/src-tauri/src/lifecycle.rs` | `running` / `hidden` / `releasing` / `exited` 与暂停同步标志 |
+| ASAR 读写 | `app/src-tauri/src/lyrics/asar.rs` | Chromium Pickle + JSON 头解析、解包与带 SHA-256 校验的重打包 |
+| 汽水桥 | `app/src-tauri/src/lyrics/soda.rs` | `127.0.0.1:19228` `axum` 服务、token、注册表/进程检测、asar 注入 |
+| 汽水注入 | `app/src-tauri/assets/soda-lyrics-inject.js` | 嵌入二进制的桌面歌词 DOM → HTTP payload 脚本 |
+| 媒体会话 | `app/src-tauri/src/media/session.rs` | WinRT `GlobalSystemMediaTransportControlsSessionManager` 轮询 |
+| 切歌状态 | `app/src-tauri/src/media/song_state.rs` | 切歌清理、`track-info` 上屏 |
+| 歌词管线 | `app/src-tauri/src/pipeline.rs` | 同句去重、事件 `lyric-updated` / `track-info` / `track-changed` |
+| 显示布局 | `app/src-tauri/src/halo/layout.rs` | Unicode 字素切分、显示宽度计算与循环分窗 |
+| 显示策略 | `app/src-tauri/src/halo/display.rs` | `center` / `cyclic` 软件 ticker（默认 `300ms` 窗口停留） |
+| HID 协议 | `app/src-tauri/src/halo/packets.rs` | ED 帧 `2E AA ED`、`0xE8` / `0xEF` / `0xEE` / `0xE7` |
+| HID 设备 | `app/src-tauri/src/halo/device.rs` | `hidapi` 枚举、写包、自动重连、`0xEE` 采集 |
+| 控制权 | `app/src-tauri/src/halo/ownership.rs` | `idle` / `active` / `releasing`；退出还原接管前 scene |
+| UI | `app/ui/{index.html,styles.css,renderer.js}` | 静态 Dashboard UI（通过 `window.__TAURI__` 调用 Rust 命令） |
 
 ## 关键约束
 
-1. **汽水桌面歌词功能必须保持开启**；只可 CSS 隐藏视觉，不可关闭该功能（否则无 payload）。  
-2. **bridge token** 与 Electron `userData` 一致（应用配置目录，不入库）。  
-3. **asar 主路径** 优先 `Packages/<latestVersion>/desktopLyrics.asar`（汽水小包更新）。  
-4. **Halo 文本帧**最多携带 48 UTF-8 字节；布局另按约 32 个半角显示单位（约 16 个中文字符）分窗，长句由 DisplayStrategy 软件 ticker 发送，不依赖设备滚动。
-5. **UI 歌词** 只消费 Pipeline 事件；`track-info` 不得当作歌词行。  
+1. **汽水桌面歌词功能必须保持开启**；只可 CSS 隐藏视觉，不可关闭该功能（否则无 payload）。
+2. **统一数据目录**：配置与 `pixellyrics-bridge-token` 存放于 `%APPDATA%\pixellyrics`，与旧 Electron 版本无缝兼容。
+3. **asar 主路径** 优先 `Packages/<latestVersion>/desktopLyrics.asar`（汽水小包更新），回退 `resources/desktopLyrics.asar`。
+4. **Halo 文本帧**最多携带 48 UTF-8 字节；布局按约 32 个半角显示单位（约 16 个中文字符）分窗，长句由 `DisplayStrategy` 软件 ticker 发送，不依赖设备滚动。
+5. **UI 歌词** 只消费 Pipeline 事件；`track-info` 不得当作歌词行。
 6. **切歌**：Halo 先显示「歌名 - 歌手」；短文本居中，超长文本按显示宽度滚动，无 `♪`；新歌词覆盖。
-7. **退出/托盘**：窗口 X 默认询问退出或最小化到托盘；可在主界面设置固定行为，也可在询问框记住选择。退出走 `HaloOwnership.release()`，还原接管前 scene（未知则 clock fallback）；最小化时歌词同步继续。
+7. **退出/托盘**：窗口 X 默认询问退出或最小化到托盘；退出时先重置 ticker，再经 `HaloOwnership::release()` 还原接管前 scene（未知则 clock fallback）并断开 HID。
 8. **启动** 不自动拉起汽水；仅检测进程并提示打开桌面歌词。
 
 ## HID 要点
@@ -71,25 +75,9 @@ checksum: sum(bytes from 0xAA) & 0xFF
 
 设备过滤：VID `0x2D99` PID `0xA106` iface `4` usage `0xFF14`/`1`。
 
-## 显示策略（当前生产）
-
-- 短句在可视宽度内时：**center** 单帧。
-- 长句：按可视宽度构造循环窗口；英文优先在单词边界推进，单个超长词按字素推进，中文及其他宽字符按字素推进。
-- 同句心跳 **不** 重发；新句取消旧 ticker 后启动新循环。  
-- 设备滚动 marquee 在本机 PixelBar 上存在相位问题，**默认不启用** 装置滚动。
-
 ## 构建
 
-- 开发：`npm.cmd run start:utf8`  
-- 打包：`npm run build` → NSIS 安装器；`asarUnpack` 含 `node-hid`、`windows-media-sessions`
-- CI：`.github/workflows/build.yml`，tag `v*` 触发 Release  
-
-## 参考项目（refs/）
-
-| 目录 | 用途 |
-|---|---|
-| `halo-pixelbar-mcp-main` | ED HID 协议（halo_core / PROTOCOL_NOTES） |
-| `watch-heart-desktop-main` | 汽水 asar 注入与桥思路 |
-| `HaloLyricSync-master` | ToolBox/EC 协议与歌词同步参考（非生产路径） |
-
-贡献时请勿修改 `refs/` 作为产品逻辑；协议实验可放在 `app/tests/diagnose_*`。
+- 开发：`cd app && npm.cmd run dev`
+- 测试：`cd app && npm.cmd run test`（或 `cargo test --manifest-path app/src-tauri/Cargo.toml`）
+- 打包：`cd app && npm.cmd run build` → NSIS 安装器
+- CI：`.github/workflows/build.yml`，tag `v*` 触发 Release

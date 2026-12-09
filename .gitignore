@@ -2,6 +2,7 @@ node_modules/
 dist/
 build/
 out/
+target/
 .pixellyrics-data/
 *.log
 .DS_Store
@@ -11,4 +12,6 @@ Thumbs.db
 *.local
 app/node_modules/
 app/dist/
+app/src-tauri/target/
+app/src-tauri/gen/
 refs/
